@@ -195,18 +195,65 @@
     };
   }
 
+  // ---- backup (آمن: معاينة + مطابقة بالمعرّف + منع التكرار + تراجع) ----
+  var UNDO='mashro3.undo';
+  function undoSnap(){try{return JSON.parse(localStorage.getItem(UNDO)||'null');}catch(e){return null;}}
+  function pushUndo(){try{localStorage.setItem(UNDO,JSON.stringify({at:Date.now(),data:S}));}catch(e){}}
+  function sigI(i){return (i.date||'')+'|'+(i.cat||'')+'|'+(Number(i.amount)||0)+'|'+String(i.desc||'').trim();}
+  function normalize(list){
+    return (list||[]).map(function(p){
+      p.id=p.id||uid();
+      p.items=(p.items||[]).map(function(i){i.id=i.id||uid();i.amount=Number(i.amount)||0;return i;});
+      p.budget=Number(p.budget)||0;
+      return p;
+    });
+  }
+
+  function planImport(d){
+    var byId={},byName={};
+    S.projects.forEach(function(p){byId[p.id]=p;var k=String(p.name||'').trim();(byName[k]=byName[k]||[]).push(p);});
+    var plan={newP:[],addI:[],dupI:0,sameName:[],inP:(d.projects||[]).length,inI:0};
+    (d.projects||[]).forEach(function(np){
+      plan.inI+=(np.items||[]).length;
+      var ex=np.id?byId[np.id]:null;
+      if(!ex){
+        plan.newP.push(np);
+        var same=byName[String(np.name||'').trim()];
+        if(same&&same.length)plan.sameName.push(String(np.name||''));
+        return;
+      }
+      var haveId={},haveSig={};
+      (ex.items||[]).forEach(function(i){if(i.id)haveId[i.id]=1;haveSig[sigI(i)]=1;});
+      (np.items||[]).forEach(function(i){
+        var s=sigI(i);
+        if(i.id&&haveId[i.id]){plan.dupI++;return;}
+        if(!i.id&&haveSig[s]){plan.dupI++;return;}
+        plan.addI.push({to:ex,i:i});
+        if(i.id)haveId[i.id]=1;
+        haveSig[s]=1;
+      });
+    });
+    return plan;
+  }
+
   $('btnBackup').onclick=function(){
+    var u=undoSnap();
     openModal('<h2>النسخة الاحتياطية</h2>'
       +'<p class="mt" style="margin-top:0">النسخة فيها كل المشاريع ومصاريفها.</p>'
       +'<div class="btns"><button class="ok" id="bExp">تصدير</button><button class="ok" id="bImp" style="background:#0f6b8a">استيراد</button></div>'
+      +(u?'<div class="btns"><button class="no" id="bUndo">تراجع عن آخر استيراد</button></div>':'')
       +'<div class="btns"><button class="no" id="bClose">إغلاق</button></div>');
     $('bClose').onclick=closeModal;
     $('bExp').onclick=function(){closeModal();doExport();};
     $('bImp').onclick=function(){closeModal();$('fileJson').value='';$('fileJson').click();};
+    if(u&&$('bUndo'))$('bUndo').onclick=function(){
+      if(!confirm('ترجع البيانات لحالة ما قبل آخر استيراد؟'))return;
+      S=u.data;save();localStorage.removeItem(UNDO);closeModal();view={mode:'home'};render();toast('اترجعت البيانات القديمة');
+    };
   };
 
   function doExport(){
-    var json=JSON.stringify(S);
+    var json=JSON.stringify({app:'mashro3',schema:1,exportedAt:new Date().toISOString(),projects:S.projects});
     var name='mashro3-backup-'+today()+'.json';
     try{
       var blob=new Blob([json],{type:'application/json'});
@@ -218,6 +265,33 @@
     }catch(e){toast('مش قادر أحفظ النسخة');}
   }
 
+  function showPreview(d){
+    var plan=planImport(d);
+    var lines='<p class="mt" style="margin-top:0">النسخة فيها '+plan.inP+' مشروع و'+plan.inI+' مصروف.</p>'
+      +'<div class="card" style="margin:0 0 10px"><div class="cat"><span class="n">مشاريع جديدة هتتضاف</span><span class="v">'+plan.newP.length+'</span></div>'
+      +'<div class="cat"><span class="n">مصاريف جديدة على مشاريع موجودة</span><span class="v">'+plan.addI.length+'</span></div>'
+      +'<div class="cat"><span class="n">مصاريف موجودة أصلاً (هتتجاهل)</span><span class="v">'+plan.dupI+'</span></div></div>';
+    if(plan.sameName.length)lines+='<p class="mt">فيه '+plan.sameName.length+' اسم موجود عندك بالفعل وهيتضاف كمشروع منفصل: '+esc(plan.sameName.join('، '))+'</p>';
+    openModal('<h2>مراجعة الاستيراد</h2>'+lines
+      +'<p class="mt">«دمج» بيضيف الجديد بس ويحافظ على اللي عندك. «استبدال» بيمسح اللي عندك ويحط النسخة مكانها.</p>'
+      +'<div class="btns"><button class="ok" id="pMerge">دمج</button><button class="ok" id="pReplace" style="background:#b26a00">استبدال</button></div>'
+      +'<div class="btns"><button class="no" id="pCancel">إلغاء</button></div>');
+    $('pCancel').onclick=closeModal;
+    $('pMerge').onclick=function(){
+      pushUndo();
+      plan.newP.forEach(function(np){np.id=np.id||uid();np.items=(np.items||[]).map(function(i){i.id=i.id||uid();return i;});S.projects.push(np);});
+      plan.addI.forEach(function(x){x.to.items=x.to.items||[];if(!x.i.id)x.i.id=uid();x.to.items.push(x.i);});
+      save();closeModal();view={mode:'home'};render();
+      toast('اتضاف '+plan.newP.length+' مشروع و'+plan.addI.length+' مصروف');
+    };
+    $('pReplace').onclick=function(){
+      if(!confirm('الاستبدال هيمسح كل البيانات اللي عندك ويحط النسخة. متأكد؟'))return;
+      pushUndo();
+      S={projects:normalize(d.projects)};
+      save();closeModal();view={mode:'home'};render();toast('تم الاستبدال');
+    };
+  }
+
   $('fileJson').onchange=function(){
     var f=this.files&&this.files[0]; if(!f)return;
     var r=new FileReader();
@@ -226,14 +300,8 @@
       if(!raw){toast('الملف فاضي');return;}
       var d;
       try{d=JSON.parse(raw);}catch(e){toast('الملف مش نسخة صحيحة');return;}
-      if(!d||!d.projects){toast('الملف مش نسخة من التطبيق');return;}
-      if(!confirm('استيراد '+d.projects.length+' مشروع؟ هيتضافوا للموجود.'))return;
-      d.projects.forEach(function(np){
-        var ex=null;S.projects.forEach(function(x){if(x.name.trim()===String(np.name||'').trim())ex=x;});
-        if(ex){ex.items=(ex.items||[]).concat(np.items||[]);if(np.budget)ex.budget=np.budget;}
-        else S.projects.push(np);
-      });
-      save();view={mode:'home'};render();toast('تم الاستيراد');
+      if(!d||!d.projects||!d.projects.length){toast('الملف مش نسخة من التطبيق');return;}
+      showPreview(d);
     };
     r.readAsText(f);
   };
